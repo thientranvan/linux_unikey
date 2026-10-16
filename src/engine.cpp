@@ -103,6 +103,9 @@ static void ibus_unikey_engine_init(IBusUnikeyEngine* unikey)
     UnikeySetOptions(&unikey->ukopt);
 
     unikey->preeditstr = new std::string();
+    unikey->direct_forward_active = unikey->direct_forward;
+    unikey->compatibility_commit_active = false;
+    unikey->delivery_mode_checked = false;
     unikey->first_word = true;
     unikey->capitalize_next = true;
     ibus_unikey_engine_create_property_list(unikey);
@@ -242,7 +245,7 @@ static void ibus_unikey_buffer_commit(IBusEngine* engine)
 {
     unikey = (IBusUnikeyEngine*)engine;
 
-    if (!unikey->direct_forward && unikey->preeditstr->length() > 0)
+    if (!unikey->direct_forward_active && unikey->preeditstr->length() > 0)
     {
         IBusText *text;
         text = ibus_text_new_from_static_string(unikey->preeditstr->c_str());
@@ -297,6 +300,9 @@ static gboolean ibus_unikey_engine_ensure_direct_xkb_layout()
 static void ibus_unikey_engine_focus_in(IBusEngine* engine)
 {
     unikey = (IBusUnikeyEngine*)engine;
+    unikey->direct_forward_active = unikey->direct_forward;
+    unikey->compatibility_commit_active = false;
+    unikey->delivery_mode_checked = false;
     if (unikey->direct_forward)
         ibus_unikey_engine_ensure_direct_xkb_layout();
     ibus_engine_register_properties(engine, unikey->prop_list);
@@ -307,7 +313,7 @@ static void ibus_unikey_engine_focus_in(IBusEngine* engine)
 static void ibus_unikey_engine_focus_out(IBusEngine* engine)
 {
     unikey = (IBusUnikeyEngine*)engine;
-    if (unikey->direct_forward
+    if (unikey->direct_forward_active
             && unikey->delivery_focus_out_deadline > 0
             && g_get_monotonic_time() <= unikey->delivery_focus_out_deadline)
     {
@@ -329,7 +335,7 @@ static void ibus_unikey_engine_focus_out(IBusEngine* engine)
 static void ibus_unikey_engine_reset(IBusEngine* engine)
 {
     unikey = (IBusUnikeyEngine*)engine;
-    if (unikey->direct_forward && unikey->pending_forwarded_resets > 0)
+    if (unikey->direct_forward_active && unikey->pending_forwarded_resets > 0)
     {
         unikey->pending_forwarded_resets--;
         unikey->delivery_focus_out_deadline = g_get_monotonic_time()
@@ -338,7 +344,7 @@ static void ibus_unikey_engine_reset(IBusEngine* engine)
         return;
     }
 
-    if (unikey->direct_forward
+    if (unikey->direct_forward_active
             && unikey->delivery_focus_out_deadline > 0
             && g_get_monotonic_time() <= unikey->delivery_focus_out_deadline)
     {
@@ -486,7 +492,8 @@ static void ibus_unikey_engine_update_preedit_string(IBusEngine *engine, const g
     ibus_engine_update_preedit_text_with_mode(engine, text, ibus_text_get_length(text), visible, IBUS_ENGINE_PREEDIT_COMMIT);
 }
 
-static gboolean ibus_unikey_engine_is_chrome_omnibox(IBusEngine *engine)
+static gboolean ibus_unikey_engine_active_window_class_contains(const gchar *needle,
+                                                                 Window *window_out)
 {
     static Display *display = XOpenDisplay(NULL);
     if (display == NULL)
@@ -516,13 +523,25 @@ static gboolean ibus_unikey_engine_is_chrome_omnibox(IBusEngine *engine)
     if (!XGetClassHint(display, window, &class_hint))
         return false;
     gchar *window_class = g_ascii_strdown(class_hint.res_class != NULL ? class_hint.res_class : "", -1);
-    gboolean chrome = strstr(window_class, "chrome") != NULL;
+    gchar *window_name = g_ascii_strdown(class_hint.res_name != NULL ? class_hint.res_name : "", -1);
+    gboolean match = strstr(window_class, needle) != NULL || strstr(window_name, needle) != NULL;
     g_free(window_class);
+    g_free(window_name);
     if (class_hint.res_name != NULL)
         XFree(class_hint.res_name);
     if (class_hint.res_class != NULL)
         XFree(class_hint.res_class);
-    if (!chrome)
+    if (match && window_out != NULL)
+        *window_out = window;
+    return match;
+}
+
+static gboolean ibus_unikey_engine_is_chrome_omnibox(IBusEngine *engine)
+{
+    static Display *display = XOpenDisplay(NULL);
+    Window window;
+    if (display == NULL
+            || !ibus_unikey_engine_active_window_class_contains("chrome", &window))
         return false;
 
     int window_x;
@@ -644,6 +663,22 @@ static void ibus_unikey_engine_forward_backspaces(IBusEngine *engine, guint coun
     }
 }
 
+static void ibus_unikey_engine_emit_string(IBusEngine *engine, const std::string& string)
+{
+    if (unikey->compatibility_commit_active)
+        ibus_engine_commit_text(engine, ibus_text_new_from_string(string.c_str()));
+    else
+        ibus_unikey_engine_forward_string(engine, string);
+}
+
+static void ibus_unikey_engine_erase_output(IBusEngine *engine, guint count)
+{
+    if (unikey->compatibility_commit_active)
+        ibus_engine_delete_surrounding_text(engine, -(gint)count, count);
+    else
+        ibus_unikey_engine_forward_backspaces(engine, count);
+}
+
 static void ibus_unikey_engine_erase_chars(IBusEngine *engine, int count)
 {
     int i = unikey->preeditstr->length();
@@ -703,6 +738,14 @@ static gboolean ibus_unikey_engine_process_key_event(IBusEngine* engine,
     static gboolean tmp;
 
     unikey = (IBusUnikeyEngine*)engine;
+
+    if (!unikey->delivery_mode_checked)
+    {
+        unikey->compatibility_commit_active = unikey->direct_forward
+                && ibus_unikey_engine_active_window_class_contains("libreoffice", NULL);
+        unikey->direct_forward_active = unikey->direct_forward;
+        unikey->delivery_mode_checked = true;
+    }
 
     tmp = ibus_unikey_engine_process_key_event_preedit(engine, keyval, keycode, modifiers);
 
@@ -765,11 +808,11 @@ static gboolean ibus_unikey_engine_process_key_event_preedit(IBusEngine* engine,
         }
         else
         {
-            if (unikey->direct_forward)
+            if (unikey->direct_forward_active)
             {
                 guint backspaces = MIN((guint)UnikeyBackspaces,
                         (guint)g_utf8_strlen(unikey->preeditstr->c_str(), -1));
-                ibus_unikey_engine_forward_backspaces(engine, backspaces);
+                ibus_unikey_engine_erase_output(engine, backspaces);
                 ibus_unikey_engine_erase_chars(engine, backspaces);
             }
             else if (unikey->preeditstr->length() <= (guint)UnikeyBackspaces)
@@ -799,8 +842,8 @@ static gboolean ibus_unikey_engine_process_key_event_preedit(IBusEngine* engine,
                     unikey->preeditstr->append((const gchar*)buf, CONVERT_BUF_SIZE - bufSize);
                 }
 
-                if (unikey->direct_forward)
-                    ibus_unikey_engine_forward_string(engine, unikey->preeditstr->substr(output_start));
+                if (unikey->direct_forward_active)
+                    ibus_unikey_engine_emit_string(engine, unikey->preeditstr->substr(output_start));
                 else
                     ibus_unikey_engine_update_preedit_string(engine, unikey->preeditstr->c_str(), true);
             }
@@ -820,20 +863,24 @@ static gboolean ibus_unikey_engine_process_key_event_preedit(IBusEngine* engine,
     {
         if (keyval == IBUS_space
                 && unikey->double_space_period
-                && unikey->double_space_armed)
+                && unikey->double_space_armed
+                && unikey->direct_forward_active
+                && !unikey->compatibility_commit_active)
         {
-            if (unikey->direct_forward && ibus_unikey_engine_is_chrome_omnibox(engine))
+            if (ibus_unikey_engine_is_chrome_omnibox(engine))
             {
                 unikey->delivery_focus_out_deadline = g_get_monotonic_time()
                         + 250 * G_TIME_SPAN_MILLISECOND;
                 unikey->delivery_focus_outs_remaining = 2;
             }
-            ibus_unikey_engine_forward_backspaces(engine, 1);
-            ibus_unikey_engine_forward_string(engine, ". ");
+            ibus_unikey_engine_erase_output(engine, 1);
+            ibus_unikey_engine_emit_string(engine, ". ");
             unikey->double_space_armed = false;
             unikey->capitalize_next = true;
             return true;
         }
+
+        // ponytail: LibreOffice reports stale surrounding text; add reliable deletion before enabling smart double-space there.
 
         gboolean arm_double_space = keyval == IBUS_space && !unikey->preeditstr->empty();
         if (keyval != IBUS_space)
@@ -865,8 +912,8 @@ static gboolean ibus_unikey_engine_process_key_event_preedit(IBusEngine* engine,
             UnikeyPutChar(keyval);
             std::string output(keyval==IBUS_w?"w":"W");
             unikey->preeditstr->append(output);
-            if (unikey->direct_forward)
-                ibus_unikey_engine_forward_string(engine, output);
+            if (unikey->direct_forward_active)
+                ibus_unikey_engine_emit_string(engine, output);
             else
                 ibus_unikey_engine_update_preedit_string(engine, unikey->preeditstr->c_str(), true);
             return true;
@@ -890,7 +937,7 @@ static gboolean ibus_unikey_engine_process_key_event_preedit(IBusEngine* engine,
         // process result of ukengine
         if (UnikeyBackspaces > 0)
         {
-            if (unikey->direct_forward)
+            if (unikey->direct_forward_active)
             {
                 guint backspaces = MIN((guint)UnikeyBackspaces,
                         (guint)g_utf8_strlen(unikey->preeditstr->c_str(), -1));
@@ -902,7 +949,7 @@ static gboolean ibus_unikey_engine_process_key_event_preedit(IBusEngine* engine,
                     forwarded_backspaces++;
                     unikey->pending_forwarded_resets++;
                 }
-                ibus_unikey_engine_forward_backspaces(engine, forwarded_backspaces);
+                ibus_unikey_engine_erase_output(engine, forwarded_backspaces);
                 ibus_unikey_engine_erase_chars(engine, backspaces);
             }
             else if (unikey->preeditstr->length() <= (guint)UnikeyBackspaces)
@@ -939,8 +986,8 @@ static gboolean ibus_unikey_engine_process_key_event_preedit(IBusEngine* engine,
             n = g_unichar_to_utf8(keyval, s); // convert ucs4 to utf8 char
             unikey->preeditstr->append(s, n);
         }
-        if (unikey->direct_forward)
-            ibus_unikey_engine_forward_string(engine, unikey->preeditstr->substr(output_start));
+        if (unikey->direct_forward_active)
+            ibus_unikey_engine_emit_string(engine, unikey->preeditstr->substr(output_start));
         // end process result of ukengine
 
         // commit string: if need
@@ -964,7 +1011,7 @@ static gboolean ibus_unikey_engine_process_key_event_preedit(IBusEngine* engine,
         }
         // end commit string
 
-        if (!unikey->direct_forward)
+        if (!unikey->direct_forward_active)
             ibus_unikey_engine_update_preedit_string(engine, unikey->preeditstr->c_str(), true);
         return true;
     } //end capture printable char

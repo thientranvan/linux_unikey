@@ -21,6 +21,9 @@ struct _IBusUnikeyEngine
     UnikeyOptions ukopt;
     gboolean process_w_at_begin;
     gboolean direct_forward;
+    gboolean direct_forward_active;
+    gboolean compatibility_commit_active;
+    gboolean delivery_mode_checked;
     gboolean auto_capitalize;
     gboolean capitalize_next;
     gboolean double_space_period;

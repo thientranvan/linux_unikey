@@ -21,7 +21,8 @@ original_auto_capitalize = settings.get_boolean("auto-capitalize")
 settings.set_boolean("auto-capitalize", os.getenv("SMOKE_AUTO_CAPITALIZE", "false").lower() == "true")
 
 window = Gtk.Window(title="linux-unikey-lag-smoke")
-entry = Gtk.Entry()
+text_view = os.getenv("SMOKE_TEXT_VIEW", "false").lower() == "true"
+entry = Gtk.TextView() if text_view else Gtk.Entry()
 window.add(entry)
 window.set_default_size(480, 60)
 window.show_all()
@@ -61,7 +62,11 @@ def send_keys():
 
 
 def finish():
-    result.append(entry.get_text())
+    if text_view:
+        buffer = entry.get_buffer()
+        result.append(buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True))
+    else:
+        result.append(entry.get_text())
     window.destroy()
     Gtk.main_quit()
     return False

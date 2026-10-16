@@ -6,7 +6,7 @@ Fork của [ibus-unikey](https://github.com/vn-input/ibus-unikey), dùng lõi x�
 
 - Gõ trực tiếp vào ứng dụng, không dùng chuỗi preedit bị bôi đen hoặc gạch chân.
 - Chuyển ASCII, Backspace và ký tự tiếng Việt qua cùng luồng sự kiện IBus để giữ đúng thứ tự khi ứng dụng lag.
-- Dùng layout XKB riêng cho 134 ký tự tiếng Việt; không dùng clipboard hay `CommitText`.
+- Dùng layout XKB riêng cho 134 ký tự tiếng Việt; không dùng clipboard. LibreOffice dùng `CommitText` và xóa surrounding text để tương thích VCL.
 - Sửa lỗi Chrome omnibox mất chữ đầu, nhân đôi chữ đầu và sai dấu khi autocomplete xuất hiện.
 - Giữ trạng thái UniKey qua các `reset`/`focus` phát sinh trong lúc Chrome và GTK nhận ký tự.
 - Tự động viết hoa đầu câu và sau `.`, `!`, `?`, Enter; bật/tắt được trong phần cài đặt.
@@ -17,6 +17,8 @@ Fork của [ibus-unikey](https://github.com/vn-input/ibus-unikey), dùng lõi x�
 ## Tương thích
 
 Đã kiểm tra trên Ubuntu 22.04, GNOME Xorg, IBus, Google Chrome và ứng dụng GTK 3.
+
+LibreOffice tự dùng đường phát chữ tức thời riêng vì VCL không xử lý đầy đủ phím IBus tổng hợp. Gõ dấu và Backspace không cần preedit. Riêng chuyển hai dấu cách thành `. ` tạm không áp dụng trong LibreOffice để tránh xóa nhầm chữ.
 
 Wayland chưa được hỗ trợ. Layout phát Unicode hiện dùng XKB và keycode X11 dành riêng. Chọn phiên đăng nhập **Ubuntu on Xorg** trước khi dùng.
 
@@ -85,6 +87,17 @@ Test GTK mô phỏng ứng dụng đứng 500 ms trong lúc nhận phím:
 sudo apt install python3-gi gir1.2-gtk-3.0
 tests/gtk_forward_smoke.py
 ```
+
+Test ô nhiều dòng, gedit và LibreOffice (tạm ngừng gõ khi test chiếm focus):
+
+```bash
+SMOKE_TEXT_VIEW=true python3 tests/gtk_forward_smoke.py
+python3 tests/editor_smoke.py gedit
+python3 tests/editor_smoke.py libreoffice
+SMOKE_KEY_DELAY=0.001 python3 tests/editor_smoke.py libreoffice
+```
+
+Test editor mở tài liệu riêng; LibreOffice dùng profile tạm.
 
 Test Chrome omnibox cần Chrome đang chạy và các công cụ X11:
 
