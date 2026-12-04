@@ -117,9 +117,18 @@ def focus(window):
 
 before = windows()
 profile = tempfile.mkdtemp(prefix="linux-unikey-libreoffice-") if app == "libreoffice" else None
+rename_directory = tempfile.mkdtemp(prefix="linux-unikey-rename-") if app == "nautilus" else None
+if rename_directory:
+    if os.getenv("SMOKE_RENAME_FILE"):
+        with open(os.path.join(rename_directory, "rename-me.txt"), "x"):
+            pass
+    else:
+        os.mkdir(os.path.join(rename_directory, "rename-me"))
 command = (["gedit", "--standalone", "--new-window"] if app == "gedit" else [
     "libreoffice", f"-env:UserInstallation=file://{profile}", "--writer", "--nologo", "--norestore",
 ])
+if rename_directory:
+    command = ["nautilus", "--new-window", rename_directory]
 process = subprocess.Popen(
     command, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
 )
@@ -144,9 +153,28 @@ try:
         print(subprocess.check_output(["xprop", "-root", "_NET_ACTIVE_WINDOW"], text=True).strip())
         print(subprocess.check_output(["xprop", "-id", hex(window), "WM_CLASS"], text=True).strip())
 
+    if rename_directory:
+        key("l", control=True)
+        subprocess.run(["xclip", "-selection", "clipboard"], input=rename_directory, text=True, check=True)
+        key("v", control=True)
+        key("Return")
+        time.sleep(1)
+        key("Escape")
+        key("a", control=True)
+        time.sleep(0.3)
+        key("F2")
+        time.sleep(0.8)
+
     for character in sequence:
         key({" ": "space", "\b": "BackSpace", "\n": "Return"}.get(character, character))
     time.sleep(0.5)
+    if rename_directory:
+        key("Return")
+        time.sleep(0.5)
+        assert os.path.exists(os.path.join(rename_directory, expected)), os.listdir(rename_directory)
+        print(expected)
+        key("w", control=True)
+        sys.exit(0)
     key("a", control=True)
     time.sleep(0.1)
     key("c", control=True)
@@ -162,4 +190,6 @@ finally:
         pass
     if profile is not None:
         shutil.rmtree(profile, ignore_errors=True)
+    if rename_directory is not None:
+        shutil.rmtree(rename_directory, ignore_errors=True)
     subprocess.run(["xclip", "-selection", "clipboard"], input=clipboard, text=True)

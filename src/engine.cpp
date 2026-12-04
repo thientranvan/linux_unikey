@@ -33,6 +33,8 @@ static unsigned char WordBreakSyms[] =
 static IBusEngineClass* parent_class = NULL;
 
 static IBusUnikeyEngine* unikey; // current (focus) unikey engine
+static gboolean english_mode = false;
+static gboolean language_toggle_armed = false;
 
 GType ibus_unikey_engine_get_type(void)
 {
@@ -313,6 +315,7 @@ static void ibus_unikey_engine_focus_in(IBusEngine* engine)
 static void ibus_unikey_engine_focus_out(IBusEngine* engine)
 {
     unikey = (IBusUnikeyEngine*)engine;
+    language_toggle_armed = false;
     if (unikey->direct_forward_active
             && unikey->delivery_focus_out_deadline > 0
             && g_get_monotonic_time() <= unikey->delivery_focus_out_deadline)
@@ -357,6 +360,21 @@ static void ibus_unikey_engine_reset(IBusEngine* engine)
 
 static void ibus_unikey_engine_enable(IBusEngine* engine)
 {
+    unikey = (IBusUnikeyEngine*)engine;
+    ibus_unikey_engine_load_config(unikey);
+    UnikeySetInputMethod(unikey->im);
+    UnikeySetOutputCharset(unikey->oc);
+    UnikeySetOptions(&unikey->ukopt);
+    unikey->delivery_mode_checked = false;
+    unikey->pending_forwarded_resets = 0;
+    unikey->delivery_focus_out_deadline = 0;
+    unikey->delivery_focus_outs_remaining = 0;
+    unikey->double_space_armed = false;
+    english_mode = false;
+    language_toggle_armed = false;
+    ibus_unikey_buffer_reset(engine);
+    if (unikey->direct_forward)
+        ibus_unikey_engine_ensure_direct_xkb_layout();
     parent_class->enable(engine);
 }
 
@@ -520,7 +538,28 @@ static gboolean ibus_unikey_engine_active_window_class_contains(const gchar *nee
     XFree(data);
 
     XClassHint class_hint = {};
-    if (!XGetClassHint(display, window, &class_hint))
+    // Desktop popovers can own keyboard focus while _NET_ACTIVE_WINDOW names another app.
+    Window focused;
+    int revert;
+    XGetInputFocus(display, &focused, &revert);
+    for (int depth = 0; depth < 16 && focused != None
+            && focused != PointerRoot && focused != DefaultRootWindow(display); depth++)
+    {
+        if (XGetClassHint(display, focused, &class_hint))
+        {
+            window = focused;
+            break;
+        }
+        Window root, parent, *children = NULL;
+        unsigned int count;
+        if (!XQueryTree(display, focused, &root, &parent, &children, &count))
+            break;
+        if (children != NULL)
+            XFree(children);
+        focused = parent;
+    }
+    if (class_hint.res_class == NULL && class_hint.res_name == NULL
+            && !XGetClassHint(display, window, &class_hint))
         return false;
     gchar *window_class = g_ascii_strdown(class_hint.res_class != NULL ? class_hint.res_class : "", -1);
     gchar *window_name = g_ascii_strdown(class_hint.res_name != NULL ? class_hint.res_name : "", -1);
@@ -635,6 +674,8 @@ static guint ibus_unikey_ascii_keycode(gunichar character, guint *state)
 
 static void ibus_unikey_engine_forward_string(IBusEngine *engine, const std::string& string)
 {
+    if (!string.empty())
+        ibus_unikey_engine_ensure_direct_xkb_layout();
     const gchar *current = string.c_str();
     const gchar *end = current + string.length();
 
@@ -739,11 +780,47 @@ static gboolean ibus_unikey_engine_process_key_event(IBusEngine* engine,
 
     unikey = (IBusUnikeyEngine*)engine;
 
+    gboolean control_key = keyval == IBUS_Control_L || keyval == IBUS_Control_R;
+    gboolean shift_key = keyval == IBUS_Shift_L || keyval == IBUS_Shift_R;
+    if (modifiers & IBUS_RELEASE_MASK)
+    {
+        if (language_toggle_armed && (control_key || shift_key))
+        {
+            ibus_unikey_buffer_commit(engine);
+            english_mode = !english_mode;
+            language_toggle_armed = false;
+            return true;
+        }
+    }
+    else if ((shift_key && (modifiers & IBUS_CONTROL_MASK))
+            || (control_key && (modifiers & IBUS_SHIFT_MASK)))
+    {
+        language_toggle_armed = true;
+        return true;
+    }
+    else if (!control_key && !shift_key)
+    {
+        language_toggle_armed = false;
+    }
+    if (english_mode)
+        return false;
+
     if (!unikey->delivery_mode_checked)
     {
         unikey->compatibility_commit_active = unikey->direct_forward
                 && ibus_unikey_engine_active_window_class_contains("libreoffice", NULL);
         unikey->direct_forward_active = unikey->direct_forward;
+        // ponytail: file-manager popovers require native preedit; use direct commits only after deletion/selection support is verified.
+        const gchar *file_managers[] = {"gjs", "nautilus", "nemo", "thunar", "caja", "pcmanfm"};
+        for (const gchar *name : file_managers)
+        {
+            if (ibus_unikey_engine_active_window_class_contains(name, NULL))
+            {
+                unikey->direct_forward_active = false;
+                unikey->compatibility_commit_active = false;
+                break;
+            }
+        }
         unikey->delivery_mode_checked = true;
     }
 

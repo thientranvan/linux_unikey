@@ -17,10 +17,26 @@ x11.XStringToKeysym.restype = ctypes.c_ulong
 x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
 x11.XKeysymToKeycode.restype = ctypes.c_ubyte
 x11.XFlush.argtypes = [ctypes.c_void_p]
+x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+x11.XDefaultRootWindow.restype = ctypes.c_ulong
+x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+x11.XInternAtom.restype = ctypes.c_ulong
+x11.XSendEvent.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_long, ctypes.c_void_p]
 xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
 
 display = x11.XOpenDisplay(None)
 assert display
+
+
+class ClientMessage(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_int), ("serial", ctypes.c_ulong),
+               ("send_event", ctypes.c_int), ("display", ctypes.c_void_p),
+               ("window", ctypes.c_ulong), ("message_type", ctypes.c_ulong),
+               ("format", ctypes.c_int), ("data", ctypes.c_long * 5)]
+
+
+class XEvent(ctypes.Union):
+    _fields_ = [("client", ClientMessage), ("pad", ctypes.c_long * 24)]
 
 
 def chrome_windows():
@@ -32,6 +48,17 @@ def chrome_windows():
 
 
 def focus(window):
+    event = XEvent()
+    event.client.type = 33
+    event.client.display = display
+    event.client.window = window
+    event.client.message_type = x11.XInternAtom(display, b"_NET_ACTIVE_WINDOW", 0)
+    event.client.format = 32
+    event.client.data[0] = 1
+    x11.XSendEvent(display, x11.XDefaultRootWindow(display), 0,
+                  (1 << 19) | (1 << 20), ctypes.byref(event))
+    x11.XFlush(display)
+    time.sleep(0.3)
     x11.XRaiseWindow(display, window)
     x11.XSetInputFocus(display, window, 1, 0)
     x11.XFlush(display)
@@ -70,7 +97,12 @@ expected = os.getenv(
 reset_xkb = os.getenv("SMOKE_RESET_XKB", "false").lower() == "true"
 before = chrome_windows()
 assert before, "Chrome must be running"
-original = next(iter(before))
+def window_width(window):
+    info = subprocess.check_output(["xwininfo", "-id", hex(window)], text=True)
+    return int(re.search(r"Width: (\d+)", info).group(1))
+
+
+original = max(before, key=window_width)
 clipboard = subprocess.run(
     ["xclip", "-selection", "clipboard", "-o"],
     text=True,

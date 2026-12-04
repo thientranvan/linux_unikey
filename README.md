@@ -16,6 +16,12 @@ Fork của [ibus-unikey](https://github.com/vn-input/ibus-unikey), dùng lõi x�
 
 ## Tương thích
 
+Trong nguồn nhập UniKey, nhấn rồi thả `Ctrl+Shift` để bật/tắt xử lý tiếng Việt. Biểu tượng nguồn nhập vẫn là VI; `Super+Space` chuyển nguồn EN/VI của GNOME. Tổ hợp `Ctrl+Shift` kèm phím khác không đổi chế độ.
+
+Ô đổi tên của Desktop (DING/GJS), Files (Nautilus), Nemo, Thunar, Caja và PCManFM dùng preedit chuẩn để phím không lọt ra chức năng tìm kiếm. Từ đang ghép dấu có thể gạch chân; Enter xác nhận tên tiếng Việt. Nhận diện app ưu tiên cửa sổ có focus bàn phím, kể cả popup Desktop.
+
+Engine nạp lại cấu hình khi IBus kích hoạt và kiểm tra layout trước khi phát phím để phục hồi khi layout bị đổi trong lúc đang gõ.
+
 Đã kiểm tra trên Ubuntu 22.04, GNOME Xorg, IBus, Google Chrome và ứng dụng GTK 3.
 
 LibreOffice tự dùng đường phát chữ tức thời riêng vì VCL không xử lý đầy đủ phím IBus tổng hợp. Gõ dấu và Backspace không cần preedit. Riêng chuyển hai dấu cách thành `. ` tạm không áp dụng trong LibreOffice để tránh xóa nhầm chữ.
@@ -95,9 +101,14 @@ SMOKE_TEXT_VIEW=true python3 tests/gtk_forward_smoke.py
 python3 tests/editor_smoke.py gedit
 python3 tests/editor_smoke.py libreoffice
 SMOKE_KEY_DELAY=0.001 python3 tests/editor_smoke.py libreoffice
+python3 tests/editor_smoke.py nautilus
+SMOKE_RENAME_FILE=true SMOKE_EXPECTED='con mèo mà trèo cây cau.txt' python3 tests/editor_smoke.py nautilus
+python3 tests/desktop_rename_smoke.py
+SMOKE_RENAME_FILE=true python3 tests/desktop_rename_smoke.py
 ```
 
 Test editor mở tài liệu riêng; LibreOffice dùng profile tạm.
+Test đổi tên chỉ tạo và dọn file/thư mục rỗng tạm. Test Desktop cần `python3-pyatspi` và extension DING đang chạy.
 
 Test Chrome omnibox cần Chrome đang chạy và các công cụ X11:
 
